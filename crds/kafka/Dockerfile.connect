@@ -1,0 +1,23 @@
+# Pre-built Kafka Connect image with Debezium PostgreSQL + Apicurio converter.
+# We build & push this through `az acr build` (see scripts/install.sh) instead
+# of using Strimzi's in-cluster `KafkaConnect.spec.build`, because the Buildah
+# container Strimzi spawns cannot apply overlay layers under the default AKS
+# pod security context (`remount /: permission denied`).
+ARG STRIMZI_VERSION=1.0.0
+ARG KAFKA_VERSION=4.2.0
+FROM quay.io/strimzi/kafka:${STRIMZI_VERSION}-kafka-${KAFKA_VERSION}
+
+ARG DEBEZIUM_VERSION=3.5.2.Final
+ARG APICURIO_VERSION=3.3.0
+
+USER root:root
+
+RUN set -eux; \
+    mkdir -p /opt/kafka/plugins/debezium-connector-postgres \
+             /opt/kafka/plugins/apicurio-converter; \
+    curl -fsSL "https://repo1.maven.org/maven2/io/debezium/debezium-connector-postgres/${DEBEZIUM_VERSION}/debezium-connector-postgres-${DEBEZIUM_VERSION}-plugin.tar.gz" \
+      | tar -xz -C /opt/kafka/plugins/debezium-connector-postgres --strip-components=1; \
+    curl -fsSL "https://repo1.maven.org/maven2/io/apicurio/apicurio-registry-distro-connect-converter/${APICURIO_VERSION}/apicurio-registry-distro-connect-converter-${APICURIO_VERSION}.tar.gz" \
+      | tar -xz -C /opt/kafka/plugins/apicurio-converter
+
+USER 1001

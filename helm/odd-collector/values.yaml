@@ -4,11 +4,22 @@
 
 replicaCount: 1
 
+# ---------------------------------------------------------------------------
+# Upstream layout (2026-06)
+#   The standalone odd-collector* repos were archived on 2023-11-06 and
+#   consolidated into the monorepo:
+#     https://github.com/opendatadiscovery/odd-collectors
+#   Image registry path is unchanged; only the source tree moved. Latest tags:
+#     generic  ghcr.io/opendatadiscovery/odd-collector:0.1.72        (2026-01)
+#     aws      ghcr.io/opendatadiscovery/odd-collector-aws:0.1.18    (2026-01)
+#     azure    ghcr.io/opendatadiscovery/odd-collector-azure:0.1.7   (2026-01)
+#     gcp      ghcr.io/opendatadiscovery/odd-collector-gcp:0.1.7     (2026-01)
+#   To deploy the Azure variant with this same chart, use values-azure.yaml.
+# ---------------------------------------------------------------------------
 image:
   repository: ghcr.io/opendatadiscovery/odd-collector
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion.
-  tag: ""
+  tag: "0.1.72"
 
 imagePullSecrets: []
 nameOverride: ""
@@ -30,7 +41,7 @@ securityContext:
   # runAsUser: 1000
 env: []
 
-existingSecretsForEnv: ""
+existingSecretsForEnv: "odd-collector-secrets"
 passwordSecretsEnvs:
   {}
   # POSTGRES_PASSWORD: "overridebyhelmsetvalue"
@@ -63,16 +74,22 @@ affinity: {}
 
 collectorConfig: |
   default_pulling_interval: 10
-  token: "j1iqxW1EW6NBd64zceWw5Ukv3lhP83DdHtyd4OcX"
+  # Issue this in the ODD Platform UI (Management → Collectors → Add).
+  token: "REPLACE_WITH_ODD_PLATFORM_COLLECTOR_TOKEN"
   platform_host_url: "http://odd-platform.kafka-manager"
   plugins:
+    # CDC source PostgreSQL on Azure Database for PostgreSQL Flexible Server.
+    # Replace REPLACE_ME with the FQDN you created in azure-bootstrap.sh.
+    # SSL is enforced by default on Azure PG; the odd-collector postgresql
+    # adapter inherits libpq behavior, so libpq picks up PGSSLMODE from the
+    # environment if you need to override.
     - type: postgresql
       name: source-pg
-      host: "source-pg-postgresql-hl.database"
+      host: "REPLACE_ME.postgres.database.azure.com"
       port: 5432
       database: "source"
-      user: "postgres"
-      password: "source"
+      user: "sourceadmin"
+      password: !ENV ${SOURCE_PG_PASSWORD}
 #    - type: mysql
 #      name: test_mysql_collector
 #      host: "localhost"

@@ -1,0 +1,6 @@
+*.env
+
+# azd state
+.azure/
+# bicep compile output
+infra/main.json

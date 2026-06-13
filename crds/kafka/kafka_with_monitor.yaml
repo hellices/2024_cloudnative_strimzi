@@ -1,12 +1,38 @@
-apiVersion: kafka.strimzi.io/v1beta2
+---
+# Same KRaft topology as kafka.yaml, but with JMX Prometheus Exporter
+# metrics + KafkaExporter consumer-lag metrics enabled. ZooKeeper-related
+# metric rules have been removed (Strimzi 1.0.0 is KRaft-only).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: dual-role
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: my-cluster
+spec:
+  replicas: 3
+  roles:
+    - controller
+    - broker
+  storage:
+    type: jbod
+    volumes:
+      - id: 0
+        type: ephemeral
+        kraftMetadata: shared
+---
+apiVersion: kafka.strimzi.io/v1
 kind: Kafka
 metadata:
   name: my-cluster
   namespace: kafka
+  annotations:
+    strimzi.io/node-pools: enabled
+    strimzi.io/kraft: enabled
 spec:
   kafka:
-    version: 3.8.0
-    replicas: 3
+    version: 4.2.0
+    metadataVersion: 4.2-IV0
     listeners:
       - name: plain
         port: 9092
@@ -16,22 +42,25 @@ spec:
         port: 9093
         type: internal
         tls: true
+      # TEST-ONLY: exposes brokers via Azure LoadBalancer (one public IP per
+      # broker + one bootstrap). PLAINTEXT, no auth — do not use beyond demos.
+      - name: external
+        port: 9094
+        type: loadbalancer
+        tls: false
     config:
       offsets.topic.replication.factor: 3
       transaction.state.log.replication.factor: 3
       transaction.state.log.min.isr: 2
       default.replication.factor: 3
       min.insync.replicas: 2
-      inter.broker.protocol.version: '3.8'
-    storage:
-      type: ephemeral
-    metricsConfig: 
+    metricsConfig:
       type: jmxPrometheusExporter
       valueFrom:
         configMapKeyRef:
           name: kafka-metrics
           key: kafka-metrics-config.yml
-    template: # (10)
+    template:
       pod:
         metadata:
           annotations:
@@ -39,10 +68,6 @@ spec:
             prometheus.io/path: "/metrics"
             prometheus.io/port: "9404"
             prometheus.io/scheme: "http"
-  zookeeper:
-    replicas: 3
-    storage:
-      type: ephemeral
   entityOperator:
     topicOperator: {}
     userOperator: {}
@@ -62,7 +87,7 @@ spec:
       limits:
         memory: 512Mi
         cpu: 200m
-    template: # (10)
+    template:
       pod:
         metadata:
           annotations:
@@ -75,6 +100,7 @@ kind: ConfigMap
 apiVersion: v1
 metadata:
   name: kafka-metrics
+  namespace: kafka
   labels:
     app: strimzi
 data:
@@ -137,7 +163,6 @@ data:
         listener: "$2"
         networkProcessor: "$3"
     # Some percent metrics use MeanRate attribute
-    # Ex) kafka.server<type=(KafkaRequestHandlerPool), name=(RequestHandlerAvgIdlePercent)><>MeanRate
     - pattern: kafka.(\w+)<type=(.+), name=(.+)Percent\w*><>MeanRate
       name: kafka_$1_$2_$3_percent
       type: GAUGE
@@ -181,7 +206,6 @@ data:
       name: kafka_$1_$2_$3
       type: GAUGE
     # Emulate Prometheus 'Summary' metrics for the exported 'Histogram's.
-    # Note that these are missing the '_sum' metric!
     - pattern: kafka.(\w+)<type=(.+), name=(.+), (.+)=(.+), (.+)=(.+)><>Count
       name: kafka_$1_$2_$3_count
       type: COUNTER
@@ -214,54 +238,21 @@ data:
       type: GAUGE
       labels:
         quantile: "0.$4"
-    # KRaft overall related metrics
-    # distinguish between always increasing COUNTER (total and max) and variable GAUGE (all others) metrics
+    # KRaft overall metrics
     - pattern: "kafka.server<type=raft-metrics><>(.+-total|.+-max):"
       name: kafka_server_raftmetrics_$1
       type: COUNTER
     - pattern: "kafka.server<type=raft-metrics><>(.+):"
       name: kafka_server_raftmetrics_$1
       type: GAUGE
-    # KRaft "low level" channels related metrics
-    # distinguish between always increasing COUNTER (total and max) and variable GAUGE (all others) metrics
+    # KRaft channel metrics
     - pattern: "kafka.server<type=raft-channel-metrics><>(.+-total|.+-max):"
       name: kafka_server_raftchannelmetrics_$1
       type: COUNTER
     - pattern: "kafka.server<type=raft-channel-metrics><>(.+):"
       name: kafka_server_raftchannelmetrics_$1
       type: GAUGE
-    # Broker metrics related to fetching metadata topic records in KRaft mode
+    # Broker metadata metrics (KRaft)
     - pattern: "kafka.server<type=broker-metadata-metrics><>(.+):"
       name: kafka_server_brokermetadatametrics_$1
       type: GAUGE
-  zookeeper-metrics-config.yml: |
-    # See https://github.com/prometheus/jmx_exporter for more info about JMX Prometheus Exporter metrics
-    lowercaseOutputName: true
-    rules:
-    # replicated Zookeeper
-    - pattern: "org.apache.ZooKeeperService<name0=ReplicatedServer_id(\\d+)><>(\\w+)"
-      name: "zookeeper_$2"
-      type: GAUGE
-    - pattern: "org.apache.ZooKeeperService<name0=ReplicatedServer_id(\\d+), name1=replica.(\\d+)><>(\\w+)"
-      name: "zookeeper_$3"
-      type: GAUGE
-      labels:
-        replicaId: "$2"
-    - pattern: "org.apache.ZooKeeperService<name0=ReplicatedServer_id(\\d+), name1=replica.(\\d+), name2=(\\w+)><>(Packets\\w+)"
-      name: "zookeeper_$4"
-      type: COUNTER
-      labels:
-        replicaId: "$2"
-        memberType: "$3"
-    - pattern: "org.apache.ZooKeeperService<name0=ReplicatedServer_id(\\d+), name1=replica.(\\d+), name2=(\\w+)><>(\\w+)"
-      name: "zookeeper_$4"
-      type: GAUGE
-      labels:
-        replicaId: "$2"
-        memberType: "$3"
-    - pattern: "org.apache.ZooKeeperService<name0=ReplicatedServer_id(\\d+), name1=replica.(\\d+), name2=(\\w+), name3=(\\w+)><>(\\w+)"
-      name: "zookeeper_$4_$5"
-      type: GAUGE
-      labels:
-        replicaId: "$2"
-        memberType: "$3"

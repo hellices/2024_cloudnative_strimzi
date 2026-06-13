@@ -1,0 +1,76 @@
+# values-azure.yaml
+# ---------------------------------------------------------------------------
+# Deploy the Azure variant of odd-collector using the same chart:
+#   helm upgrade -i odd-collector-azure ./helm/odd-collector \
+#     -f ./helm/odd-collector/values-azure.yaml -n kafka-manager
+#
+# Source tree:    https://github.com/opendatadiscovery/odd-collectors/tree/main/odd-collector-azure
+# Image (2026-01): ghcr.io/opendatadiscovery/odd-collector-azure:0.1.7
+# Supported plugins: azuresql, blob_storage, powerbi, azure_data_factory
+# ---------------------------------------------------------------------------
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/opendatadiscovery/odd-collector-azure
+  pullPolicy: IfNotPresent
+  tag: "0.1.7"
+
+nameOverride: "odd-collector-azure"
+fullnameOverride: "odd-collector-azure"
+
+# Service principal / SAS / connection-string secrets land here. Reference
+# them via !ENV ${VAR_NAME} in the collectorConfig below.
+#
+# Example: create the secret with the keys you reference, e.g.
+#   kubectl create secret generic odd-collector-azure-secrets \
+#     -n kafka-manager \
+#     --from-literal=AZURE_TENANT_ID=... \
+#     --from-literal=AZURE_CLIENT_ID=... \
+#     --from-literal=AZURE_CLIENT_SECRET=... \
+#     --from-literal=AZURE_SQL_PASSWORD=... \
+#     --from-literal=AZURE_STORAGE_ACCOUNT_KEY=...
+existingSecretsForEnv: "odd-collector-azure-secrets"
+
+# Or inline (not recommended for real secrets):
+# passwordSecretsEnvs:
+#   AZURE_CLIENT_SECRET: "overridebyhelmsetvalue"
+
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 256Mi
+
+collectorConfig: |
+  default_pulling_interval: 30
+  token: "REPLACE_WITH_ODD_PLATFORM_COLLECTOR_TOKEN"
+  platform_host_url: "http://odd-platform.kafka-manager"
+  plugins:
+    # ------- Azure SQL -------
+    # - type: azuresql
+    #   name: azure-sql-main
+    #   host: "myserver.database.windows.net"
+    #   port: 1433
+    #   database: "mydb"
+    #   user: "odd_reader"
+    #   password: !ENV ${AZURE_SQL_PASSWORD}
+
+    # ------- Azure Blob Storage -------
+    # - type: blob_storage
+    #   name: azure-blob-main
+    #   account_name: "mystorageaccount"
+    #   account_key: !ENV ${AZURE_STORAGE_ACCOUNT_KEY}
+    #   containers:
+    #     - name: "raw"
+    #     - name: "curated"
+    #       prefix: "year=2026/"
+
+    # ------- PowerBI -------
+    # - type: powerbi
+    #   name: powerbi-main
+    #   tenant_id: !ENV ${AZURE_TENANT_ID}
+    #   client_id: !ENV ${AZURE_CLIENT_ID}
+    #   client_secret: !ENV ${AZURE_CLIENT_SECRET}

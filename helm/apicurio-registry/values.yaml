@@ -5,10 +5,13 @@
 replicaCount: 1
 
 image:
-  repository: quay.io/apicurio/apicurio-registry-kafkasql
+  # Apicurio Registry 3.x ships a single image; the storage backend is
+  # selected at runtime via APICURIO_STORAGE_KIND. The per-storage images
+  # (apicurio-registry-kafkasql, -sql, ...) used in 2.x are gone.
+  repository: quay.io/apicurio/apicurio-registry
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
-  tag: "2.6.4.Final"
+  tag: "3.3.0"
 
 imagePullSecrets: []
 nameOverride: ""
@@ -25,7 +28,14 @@ serviceAccount:
   # If not set and create is true, a name is generated using the fullname template
   name: ""
 env:
-  KAFKA_BOOTSTRAP_SERVERS: "my-cluster-kafka-bootstrap.kafka:9092"
+  # Apicurio 3.x storage backend: sql | kafkasql | gitops | kubernetesops
+  APICURIO_STORAGE_KIND: "kafkasql"
+  APICURIO_KAFKASQL_BOOTSTRAP_SERVERS: "my-cluster-kafka-bootstrap.kafka:9092"
+  # CORS is NOT needed in the default topology: the in-chart nginx proxy
+  # serves both UI and API under one origin (see proxy: below), so the
+  # browser never makes a cross-origin call. Re-enable only if you switch
+  # service.type back to LoadBalancer and disable proxy.enabled.
+  # QUARKUS_HTTP_CORS_ORIGINS: "/.*/"
 podAnnotations: {}
 podLabels: {}
 
@@ -41,7 +51,10 @@ securityContext: {}
   # runAsUser: 1000
 
 service:
-  type: LoadBalancer
+  # ClusterIP because the in-chart nginx proxy (see proxy: below) is the
+  # single external entrypoint. Flip to LoadBalancer only if you also
+  # disable the proxy and accept the cross-origin/CORS workflow.
+  type: ClusterIP
   port: 80
   annotations: {}
 ingress:
@@ -72,14 +85,18 @@ resources: {}
   #   cpu: 100m
   #   memory: 128Mi
 
+# Apicurio Registry 3.x (Quarkus) exposes health/metrics on a separate
+# management port (9000). Apicurio overrides the default Quarkus mgmt
+# root-path, so the real endpoints are /health/live, /health/ready,
+# /metrics (NOT /q/health/...). The probes target the `management` port.
 livenessProbe:
   httpGet:
     path: /health/live
-    port: http
+    port: management
 readinessProbe:
   httpGet:
-    path: /health/live
-    port: http
+    path: /health/ready
+    port: management
 
 autoscaling:
   enabled: false
@@ -106,3 +123,52 @@ nodeSelector: {}
 tolerations: []
 
 affinity: {}
+
+# Apicurio Registry 3.x ships the web console as a SEPARATE image
+# (apicurio-registry-ui). The API container (above) no longer serves /ui.
+# Set ui.apiUrl to a URL the BROWSER can reach (e.g. the API LoadBalancer
+# external IP). Leave empty if you front both services with an Ingress on
+# a shared host (UI will then call same-origin /apis/registry/v3).
+ui:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: quay.io/apicurio/apicurio-registry-ui
+    pullPolicy: IfNotPresent
+    tag: "3.3.0"
+  service:
+    # ClusterIP — exposed externally through the proxy below.
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  # Relative URL so the browser hits the proxy origin (same as the UI's
+  # origin) at /apis/registry/v3. Survives LoadBalancer IP rotation
+  # because nothing here is tied to an external IP.
+  apiUrl: "/apis/registry/v3"
+  extraEnv: {}
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# In-chart nginx reverse proxy. Single LoadBalancer fronts both UI and API:
+#   /apis/* → API Service (ClusterIP, in-cluster DNS — IP-stable)
+#   /      → UI  Service (ClusterIP)
+# This gives a same-origin UI (no CORS) and makes the public IP completely
+# independent of whichever pod the LB targets, so Service recreation /
+# Azure LB IP rotation cannot break the UI.
+proxy:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: nginxinc/nginx-unprivileged
+    pullPolicy: IfNotPresent
+    tag: "1.27-alpine"
+  service:
+    type: LoadBalancer
+    port: 80
+    annotations: {}
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

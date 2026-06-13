@@ -22,25 +22,55 @@ serviceAccount:
 
 existingConfigMap: ""
 yamlApplicationConfig:
-  # {}
+  # ODD push integration. kafbat-ui binds these as a GLOBAL config
+  # (@ConfigurationProperties("integration.odd")) — NOT per-cluster. The
+  # OddIntegrationConfig bean is gated by @ConditionalOnProperty("integration.
+  # odd.url"), so this block must live at the top level. `${ODD_TOKEN}` is
+  # resolved at runtime from the `kafka-ui-odd-token` Secret (mapped to env
+  # var ODD_TOKEN via secretMappings below). The placeholder form
+  # `${ODD_TOKEN:}` (note the colon) tolerates the var being empty so the pod
+  # starts cleanly even before kuiodd step issues the real token.
+  integration:
+    odd:
+      url: "http://odd-platform.kafka-manager"
+      token: "${ODD_TOKEN:}"
+      # WORKAROUND: kafbat-ui's AvroExtractor + SchemaReferencesResolver
+      # produces a broken DataSetField tree (dangling parent_field_oddrn /
+      # reference_oddrn) for Avro schemas that USE schema references —
+      # e.g. Debezium's Envelope schema for `dbserver1.public.products`
+      # references `dbserver1.public.products.Value`, `event.block`, and
+      # `io.debezium.connector.postgresql.Source`. ODD then rejects the
+      # POST /ingestion/entities payload with 400 USR001
+      # ("Dataset with oddrn ... has an incomplete structure").
+      # The connector itself still pushes lineage via its outputs[] list
+      # so ODD will still render the topic as a stub node. Once kafbat-ui
+      # fixes the schema-reference handling, drop this regex.
+      # Pattern.matches() requires a FULL match; the negative-lookahead
+      # excludes the problematic topic, the `[^_]` prefix preserves the
+      # default behaviour of skipping internal `__*` topics.
+      topicsRegex: "^(?!dbserver1\\.public\\.products$)[^_].*"
   kafka:
     clusters:
       - name: my-broker
         bootstrapServers: my-cluster-kafka-bootstrap.kafka:9092
+        # Apicurio 3.x still exposes a Confluent-Schema-Registry compatible
+        # endpoint under /apis/ccompat/v7 — kafka-ui talks to it natively
+        # via its built-in Schema Registry integration.
         schemaRegistry: http://apicurio-apicurio-registry.kafka-manager/apis/ccompat/v7
-        serde:
-          - name: ApicurioGlueSerde
-            className: com.kafka.ui.serdes.glue.ApicurioGlueSerde
-            filePath: /shared/kafbatui-glue-apicurio-serde-1.0-SNAPSHOT-jar-with-dependencies.jar
-            properties:
-              endpoint: http://apicurio-apicurio-registry.kafka-manager/apis/registry/v2
+        # The custom ApicurioGlueSerde below is OPTIONAL and disabled by
+        # default (see `apicurio.connect` below). Enable only if you really
+        # need the dedicated Apicurio v3 SerDe. The jar referenced here was
+        # originally built against Apicurio 2.x; verify compatibility before
+        # enabling against a 3.x registry.
+        # serde:
+        #   - name: ApicurioGlueSerde
+        #     className: com.kafka.ui.serdes.glue.ApicurioGlueSerde
+        #     filePath: /shared/kafbatui-glue-apicurio-serde-1.0-SNAPSHOT-jar-with-dependencies.jar
+        #     properties:
+        #       endpoint: http://apicurio-apicurio-registry.kafka-manager/apis/registry/v3
         kafkaconnect:
           - name: my-connect
             address: http://my-connect-cluster-connect.kafka:8083
-  integration:
-    odd:
-      url: "http://odd-platform"
-      token: "uf1J7w3ar57Hi4GSN0uAnkF0iHOHl8vGs6gLOIsu"
   # spring:
   #   security:
   #     oauth2:
@@ -63,10 +93,14 @@ existingSecret: ""
 envs:
   secret: {}
   config: {}
-  secretMappings: {}
-    #ENV_NAME:
-    #  name: kubernetes-secret-name
-    #  keyName: kubernetes-secret-key
+  # Inject the ODD push-integration bearer token from a Secret without
+  # writing it to values.yaml. install.sh creates `kafka-ui-odd-token`
+  # after issuing a `kafka-ui-pusher` collector token in ODD. The env var
+  # name is `ODD_TOKEN` — referenced as `${ODD_TOKEN}` in yamlApplicationConfig.
+  secretMappings:
+    ODD_TOKEN:
+      name: kafka-ui-odd-token
+      keyName: token
   configMappings: {}
     #ENV_NAME:
     #  name: kubernetes-configmap-name
@@ -208,7 +242,13 @@ extraContainers: |
 #     - name: proxy-web
 #       containerPort: 4181
 
+# When enabled, an init container downloads a custom Apicurio Glue SerDe jar
+# into a shared volume and the main container references it via the `serde:`
+# block under yamlApplicationConfig.kafka.clusters[].
+# The default jar was built against Apicurio Registry 2.x; with the 3.x
+# upgrade you most likely want this OFF — kafka-ui will still talk to the
+# Confluent-compat endpoint (/apis/ccompat/v7) for plain Avro/JSON+schema use.
 apicurio:
-  connect: true
+  connect: false
   lib:
     downloadpath: https://github.com/hellices/kafkaui-glue-apicurio-serde/releases/download/v1.0.0/kafbatui-glue-apicurio-serde-1.0-SNAPSHOT-jar-with-dependencies.jar

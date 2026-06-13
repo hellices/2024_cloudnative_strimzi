@@ -5,10 +5,13 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/hellices/odd-platform
+  # Use the upstream ODD Platform image (was previously pinned to a personal
+  # `hellices/odd-platform` fork). Track latest releases at:
+  # https://github.com/opendatadiscovery/odd-platform/releases
+  repository: ghcr.io/opendatadiscovery/odd-platform
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
-  tag: "0.0.1-snapshot"
+  tag: "0.27.13"
 
 imagePullSecrets: []
 nameOverride: ""
@@ -60,14 +63,30 @@ config:
 #    value: jdbc:postgresql://hostname:5432/odc
 #  - name: SPRING_DATASOURCE_USERNAME
 #    value: dev
- yaml:
-   spring:
-     datasource:
-       url: jdbc:postgresql://my-postgres-postgresql-hl:5432/odd-platform
-       username: myodd
-       password: myodd
+  yaml:
+    spring:
+      datasource:
+        # Azure Database for PostgreSQL — Flexible Server.
+        # Replace <pg-server-name> with the server you created in azure-bootstrap.sh.
+        # SSL is enforced by default; do NOT remove sslmode=require.
+        url: jdbc:postgresql://REPLACE_ME.postgres.database.azure.com:5432/odd-platform?sslmode=require
+        username: oddadmin
+        # For real deployments inject this from a Kubernetes Secret instead of
+        # storing it in values.yaml. Example: see secret_keys + demo-secret below.
+        password: REPLACE_WITH_AZURE_PG_PASSWORD
+
+# To source the PG password from a k8s Secret instead of values.yaml, uncomment
+# the block below and create the secret:
+#   kubectl create secret generic demo-secret -n kafka-manager \
+#     --from-literal=SPRING_DATASOURCE_PASSWORD='<password>'
+# secret_keys:
+#   - SPRING_DATASOURCE_PASSWORD
 
 service:
+  # On AKS this provisions an Azure Load Balancer with a public IP
+  # (billed per-hour). Use ClusterIP + Ingress (NGINX or App Gateway) for
+  # multi-service ingress consolidation, or keep LoadBalancer for the quick
+  # hands-on path.
   type: LoadBalancer
   port: 80
   annotations: {}

@@ -1,22 +1,36 @@
-apiVersion: kafka.strimzi.io/v1beta2
+---
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaConnect
 metadata:
   name: my-connect-cluster
+  namespace: kafka
   annotations:
-    strimzi.io/use-connector-resources: "true" # (2)
-# Deployment specifications
+    # Required so the operator picks up KafkaConnector CRs in this cluster.
+    strimzi.io/use-connector-resources: "true"
 spec:
-  # Replicas (required)
-  replicas: 1 # (3)
-  # Bootstrap servers (required)
-  bootstrapServers: my-cluster-kafka-bootstrap.kafka:9092 # (4)
-  metricsConfig: 
-    type: jmxPrometheusExporter
-    valueFrom:
-      configMapKeyRef:
-        name: connect-metrics
-        key: metrics-config.yml
-  template: # (10)
+  replicas: 1
+  bootstrapServers: my-cluster-kafka-bootstrap.kafka:9092
+  # Pin the broker protocol that this Connect cluster talks. With Strimzi 1.0.0
+  # and Kafka 4.2.0 brokers there is no separate Kafka image tag — Strimzi
+  # selects the matching kafka image from the operator catalog.
+  version: 4.2.0
+  # Pre-built image (Strimzi base + Debezium PG + Apicurio converter) pushed by
+  # `az acr build` from crds/kafka/Dockerfile.connect. `REPLACE_ACR` is
+  # substituted by scripts/install.sh. AKS pulls it via the AcrPull role
+  # assignment granted in infra/resources.bicep.
+  image: REPLACE_ACR.azurecr.io/kafka-connect:2.0
+  # Strimzi v1 requires explicit Connect group / internal-topic identifiers.
+  groupId: my-connect-cluster
+  configStorageTopic: my-connect-cluster-configs
+  offsetStorageTopic: my-connect-cluster-offsets
+  statusStorageTopic: my-connect-cluster-status
+  config:
+    # DirectoryConfigProvider lets KafkaConnector CRs resolve secrets at runtime
+    # via ${directory:/mnt/<volume>:<file>}. We use Directory (not File) because
+    # secret keys are mounted as raw-value files, not Java .properties files.
+    config.providers: directory
+    config.providers.directory.class: org.apache.kafka.common.config.provider.DirectoryConfigProvider
+  template:
     pod:
       metadata:
         annotations:
@@ -24,62 +38,62 @@ spec:
           prometheus.io/path: "/metrics"
           prometheus.io/port: "9404"
           prometheus.io/scheme: "http"
-  # Kafka Connect configuration (recommended)
-  # config: # (5)
+      # Strimzi v1 removed `spec.externalConfiguration`. Mount the secret as an
+      # additional volume and reference it through DirectoryConfigProvider.
+      # All additional volumes must mount under /mnt (Strimzi convention).
+      volumes:
+        - name: pg-source-creds
+          secret:
+            secretName: pg-source-creds
+    connectContainer:
+      volumeMounts:
+        - name: pg-source-creds
+          mountPath: /mnt/pg-source-creds
+          readOnly: true
+  metricsConfig:
+    type: jmxPrometheusExporter
+    valueFrom:
+      configMapKeyRef:
+        name: connect-metrics
+        key: metrics-config.yml
+  # Suggested config to wire Apicurio Registry as the schema backend for
+  # Avro-converted Debezium events. Uncomment & adjust if you want the
+  # connect cluster to default to Avro+Apicurio for every connector.
+  # config:
   #   group.id: my-connect-cluster
   #   offset.storage.topic: my-connect-cluster-offsets
   #   config.storage.topic: my-connect-cluster-configs
   #   status.storage.topic: my-connect-cluster-status
   #   key.converter: io.apicurio.registry.utils.converter.AvroConverter
-  #   key.converter.apicurio.registry.url: http://apicurio-apicurio-registry.kafka-manager/apis/registry/v2
+  #   key.converter.apicurio.registry.url: http://apicurio-apicurio-registry.kafka-manager/apis/registry/v3
   #   key.converter.apicurio.registry.auto-register: true
   #   key.converter.apicurio.registry.find-latest: true
   #   value.converter: io.apicurio.registry.utils.converter.AvroConverter
-  #   value.converter.apicurio.registry.url: http://apicurio-apicurio-registry.kafka-manager/apis/registry/v2
+  #   value.converter.apicurio.registry.url: http://apicurio-apicurio-registry.kafka-manager/apis/registry/v3
   #   value.converter.apicurio.registry.auto-register: true
   #   value.converter.apicurio.registry.find-latest: true
   #   schema.name.adjustment.mode: avro
-  # Resources requests and limits (recommended)
-  resources: # (6)
+  resources:
     requests:
       cpu: "1"
       memory: 2Gi
     limits:
       cpu: "2"
       memory: 2Gi
-  build:
-    output: 
-      type: docker
-      image: hellices/kafka-connect:1.4
-      pushSecret: docker-hub-secret
-    plugins: 
-      - name: debezium-connector-postgres
-        artifacts:
-          - type: tgz
-            url: https://repo1.maven.org/maven2/io/debezium/debezium-connector-postgres/2.7.3.Final/debezium-connector-postgres-2.7.3.Final-plugin.tar.gz
-      - name: apicurio-converter
-        artifacts:
-          - type: tgz
-            url: https://repo1.maven.org/maven2/io/apicurio/apicurio-registry-distro-connect-converter/2.0.2.Final/apicurio-registry-distro-connect-converter-2.0.2.Final.tar.gz
-
 ---
 kind: ConfigMap
 apiVersion: v1
 metadata:
   name: connect-metrics
+  namespace: kafka
   labels:
     app: strimzi
 data:
   metrics-config.yml: |
-    # Inspired by kafka-connect rules
-    # https://github.com/prometheus/jmx_exporter/blob/master/example_configs/kafka-connect.yml
-    # See https://github.com/prometheus/jmx_exporter for more info about JMX Prometheus Exporter metrics
+    # Inspired by https://github.com/prometheus/jmx_exporter/blob/master/example_configs/kafka-connect.yml
     lowercaseOutputName: true
     lowercaseOutputLabelNames: true
     rules:
-    #kafka.connect:type=app-info,client-id="{clientid}"
-    #kafka.consumer:type=app-info,client-id="{clientid}"
-    #kafka.producer:type=app-info,client-id="{clientid}"
     - pattern: 'kafka.(.+)<type=app-info, client-id=(.+)><>start-time-ms'
       name: kafka_$1_start_time_seconds
       labels:
@@ -95,8 +109,6 @@ data:
         $3: "$4"
       help: "Kafka $1 JMX metric info version and commit-id"
       type: UNTYPED
-
-    #kafka.consumer:type=consumer-fetch-manager-metrics,client-id="{clientid}",topic="{topic}"", partition="{partition}"
     - pattern: kafka.consumer<type=consumer-fetch-manager-metrics, client-id=(.+), topic=(.+), partition=(.+)><>(.+-total)
       name: kafka_consumer_fetch_manager_$4
       labels:
@@ -113,8 +125,6 @@ data:
         partition: "$3"
       help: "Kafka Consumer JMX metric type consumer-fetch-manager-metrics"
       type: GAUGE
-
-    #kafka.producer:type=producer-topic-metrics,client-id="{clientid}",topic="{topic}"
     - pattern: kafka.producer<type=producer-topic-metrics, client-id=(.+), topic=(.+)><>(.+-total)
       name: kafka_producer_topic_$3
       labels:
@@ -129,9 +139,6 @@ data:
         topic: "$2"
       help: "Kafka Producer JMX metric type producer-topic-metrics"
       type: GAUGE
-
-    #kafka.connect:type=connect-node-metrics,client-id="{clientid}",node-id="{nodeid}"
-    #kafka.consumer:type=consumer-node-metrics,client-id=consumer-1,node-id="{nodeid}"
     - pattern: kafka.(.+)<type=(.+)-metrics, client-id=(.+), node-id=(.+)><>(.+-total)
       name: kafka_$2_$5
       labels:
@@ -146,11 +153,6 @@ data:
         nodeId: "$4"
       help: "Kafka $1 JMX metric type $2"
       type: GAUGE
-
-    #kafka.connect:type=kafka-metrics-count,client-id="{clientid}"
-    #kafka.consumer:type=consumer-fetch-manager-metrics,client-id="{clientid}"
-    #kafka.consumer:type=consumer-coordinator-metrics,client-id="{clientid}"
-    #kafka.consumer:type=consumer-metrics,client-id="{clientid}"
     - pattern: kafka.(.+)<type=(.+)-metrics, client-id=(.*)><>(.+-total)
       name: kafka_$2_$4
       labels:
@@ -163,8 +165,6 @@ data:
         clientId: "$3"
       help: "Kafka $1 JMX metric type $2"
       type: GAUGE
-
-    #kafka.connect:type=connector-metrics,connector="{connector}"
     - pattern: 'kafka.connect<type=connector-metrics, connector=(.+)><>(connector-class|connector-type|connector-version|status): (.+)'
       name: kafka_connect_connector_$2
       value: 1
@@ -173,8 +173,6 @@ data:
         $2: "$3"
       help: "Kafka Connect $2 JMX metric type connector"
       type: GAUGE
-
-    #kafka.connect:type=connector-task-metrics,connector="{connector}",task="{task}<> status"
     - pattern: 'kafka.connect<type=connector-task-metrics, connector=(.+), task=(.+)><>status: ([a-z-]+)'
       name: kafka_connect_connector_task_status
       value: 1
@@ -184,11 +182,6 @@ data:
         status: "$3"
       help: "Kafka Connect JMX Connector task status"
       type: GAUGE
-
-    #kafka.connect:type=task-error-metrics,connector="{connector}",task="{task}"
-    #kafka.connect:type=source-task-metrics,connector="{connector}",task="{task}"
-    #kafka.connect:type=sink-task-metrics,connector="{connector}",task="{task}"
-    #kafka.connect:type=connector-task-metrics,connector="{connector}",task="{task}"
     - pattern: kafka.connect<type=(.+)-metrics, connector=(.+), task=(.+)><>(.+-total)
       name: kafka_connect_$1_$4
       labels:
@@ -203,46 +196,26 @@ data:
         task: "$3"
       help: "Kafka Connect JMX metric type $1"
       type: GAUGE
-
-    #kafka.connect:type=connect-worker-metrics,connector="{connector}"
-    - pattern: kafka.connect<type=connect-worker-metrics, connector=(.+)><>([a-z-]+)
-      name: kafka_connect_worker_$2
-      labels:
-        connector: "$1"
-      help: "Kafka Connect JMX metric $1"
-      type: GAUGE
-
-    #kafka.connect:type=connect-worker-metrics
-    - pattern: kafka.connect<type=connect-worker-metrics><>([a-z-]+-total)
-      name: kafka_connect_worker_$1
-      help: "Kafka Connect JMX metric worker"
-      type: COUNTER
-    - pattern: kafka.connect<type=connect-worker-metrics><>([a-z-]+)
-      name: kafka_connect_worker_$1
-      help: "Kafka Connect JMX metric worker"
-      type: GAUGE
-
-    #kafka.connect:type=connect-worker-rebalance-metrics,leader-name|connect-protocol
-    - pattern: 'kafka.connect<type=connect-worker-rebalance-metrics><>(leader-name|connect-protocol): (.+)'
-      name: kafka_connect_worker_rebalance_$1
-      value: 1
-      labels:
-          $1: "$2"
-      help: "Kafka Connect $2 JMX metric type worker rebalance"
-      type: UNTYPED
-
-    #kafka.connect:type=connect-worker-rebalance-metrics
-    - pattern: kafka.connect<type=connect-worker-rebalance-metrics><>([a-z-]+-total)
-      name: kafka_connect_worker_rebalance_$1
-      help: "Kafka Connect JMX metric rebalance information"
-      type: COUNTER
-    - pattern: kafka.connect<type=connect-worker-rebalance-metrics><>([a-z-]+)
-      name: kafka_connect_worker_rebalance_$1
-      help: "Kafka Connect JMX metric rebalance information"
-      type: GAUGE
-
-    #kafka.connect:type=connect-coordinator-metrics
-    - pattern: kafka.connect<type=connect-coordinator-metrics><>(assigned-connectors|assigned-tasks)
-      name: kafka_connect_coordinator_$1
-      help: "Kafka Connect JMX metric assignment information"
-      type: GAUGE
+---
+# TEST-ONLY: expose the Strimzi-managed Connect REST API on a public Azure LB.
+# The operator-created ClusterIP Service my-connect-cluster-connect-api stays in
+# place; this one just adds an external entrypoint. PLAINTEXT, no auth.
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-connect-cluster-connect-external
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: my-connect-cluster
+    strimzi.io/kind: KafkaConnect
+spec:
+  type: LoadBalancer
+  ports:
+    - port: 8083
+      targetPort: 8083
+      protocol: TCP
+      name: rest-api
+  selector:
+    strimzi.io/cluster: my-connect-cluster
+    strimzi.io/kind: KafkaConnect
+    strimzi.io/name: my-connect-cluster-connect

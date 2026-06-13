@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+name: strimzi-azure
+metadata:
+  template: strimzi-azure@1.0.0
+
+# Infra-only: ACR + AKS + PG Flexible Server.
+# Helm chart installs (Strimzi, Kafka UI, Apicurio, ODD) are run manually
+# from the README after `azd up` completes.
+infra:
+  provider: bicep
+  path: infra
+  module: main
+
+hooks:
+  preprovision:
+    posix:
+      shell: sh
+      run: ./scripts/preprovision.sh
+      interactive: true
+    windows:
+      shell: pwsh
+      run: ./scripts/preprovision.ps1
+      interactive: true
+  postprovision:
+    posix:
+      shell: sh
+      run: ./scripts/postprovision.sh
+      interactive: true
+    windows:
+      shell: pwsh
+      run: ./scripts/postprovision.ps1
+      interactive: true

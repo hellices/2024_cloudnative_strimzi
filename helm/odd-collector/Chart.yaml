@@ -1,6 +1,11 @@
 apiVersion: v2
-appVersion: latest
-description: A Helm chart for any odd-collector compatible deployments
+appVersion: "0.1.72"
+# The standalone odd-collector* repos (archived 2023-11-06) were merged into
+# the opendatadiscovery/odd-collectors monorepo. This chart works for every
+# variant published from that monorepo — generic / AWS / Azure / GCP — by
+# swapping image.repository + image.tag and the collectorConfig plugins. See
+# values-azure.yaml for an Azure example.
+description: A Helm chart for any odd-collector compatible deployments (generic / aws / azure / gcp)
 name: odd-collector
 type: application
-version: 0.1.10
+version: 0.3.0

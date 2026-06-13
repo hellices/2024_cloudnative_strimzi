@@ -1,23 +1,37 @@
-apiVersion: kafka.strimzi.io/v1beta2
+---
+# PostgreSQL CDC source connector using Debezium 3.5 with the built-in
+# JsonConverter (no schema registry required). Easiest path for a first
+# hands-on session — switch to pg-source-connector.yaml once you want to
+# explore Apicurio v3 + Avro serialization.
+#
+# Source DB: Azure Database for PostgreSQL Flexible Server.
+#   - Replace REPLACE_ME with your server FQDN.
+#   - wal_level must be LOGICAL (set via az postgres flexible-server parameter).
+#   - database.password resolves through Strimzi's DirectoryConfigProvider, which
+#     reads the secret mounted via template.pod.volumes in kafka-connect-build.yaml.
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaConnector
 metadata:
-  name: my-pg-source-json-connector
+  name: pg-source-json-connector
+  namespace: kafka
   labels:
-    # The strimzi.io/cluster label identifies the KafkaConnect instance
-    # in which to create this connector. That KafkaConnect instance
-    # must have the strimzi.io/use-connector-resources annotation
-    # set to true.
     strimzi.io/cluster: my-connect-cluster
 spec:
   class: io.debezium.connector.postgresql.PostgresConnector
-  tasksMax: 2
+  tasksMax: 1
   config:
-    connector.class: io.debezium.connector.postgresql.PostgresConnector
-    database.hostname: source-pg-postgresql-hl.database
+    topic.prefix: dbserver1
+    database.hostname: REPLACE_ME.postgres.database.azure.com
     database.port: 5432
-    database.user: postgres
-    database.password: source
+    database.user: sourceadmin
+    database.password: ${directory:/mnt/pg-source-creds:password}
     database.dbname: source
-    topic.prefix: source-json
+    database.sslmode: require
     plugin.name: pgoutput
-    slot.name: debezium_slot
+    publication.autocreate.mode: filtered
+    snapshot.mode: initial
+    table.include.list: public.products
+    key.converter: org.apache.kafka.connect.json.JsonConverter
+    key.converter.schemas.enable: "false"
+    value.converter: org.apache.kafka.connect.json.JsonConverter
+    value.converter.schemas.enable: "false"
