@@ -29,9 +29,23 @@ AZ_PG_SOURCE_USER="${AZ_PG_SOURCE_USER:-sourceadmin}"
 require() { command -v "$1" >/dev/null 2>&1 || { echo "Missing CLI: $1" >&2; exit 1; }; }
 require az
 require kubectl
-require psql
+# psql is NOT required: we run it inside an ephemeral postgres:16 pod via
+# `kubectl run --rm -i` so the only client-side dependencies are az + kubectl.
 
 log() { printf '\n>> %s\n' "$*"; }
+
+# Run a SQL script against Azure PG from inside a one-shot postgres:16 pod.
+# Reads SQL from stdin, exits non-zero on the first SQL error.
+run_pg_sql() {
+  local db="$1" user="$2" pw="$3" pghost="$4"
+  local pod="pg-bootstrap-$RANDOM-$RANDOM"
+  kubectl run "$pod" \
+    --rm -i --restart=Never --image=postgres:16 \
+    --env="PGPASSWORD=${pw}" \
+    --command -- \
+    psql "host=${pghost} port=5432 dbname=${db} user=${user} sslmode=require" \
+    -v ON_ERROR_STOP=1
+}
 
 # --------------------------------------------------------------------------
 log "Fetching kubeconfig for ${AZ_AKS_NAME}"
@@ -64,11 +78,9 @@ if ! echo ",${PG_EXT}," | grep -qi ',INTARRAY,'; then
 fi
 
 # --------------------------------------------------------------------------
-log "Creating PG roles + sample products table"
+log "Creating PG roles + sample products table (via in-cluster postgres:16 pod)"
 
-PG_CONN="host=${AZ_PG_FQDN} port=5432 user=${AZ_PG_ADMIN_USER} sslmode=require"
-
-PGPASSWORD="${AZ_PG_ADMIN_PASSWORD}" psql "${PG_CONN} dbname=odd-platform" -v ON_ERROR_STOP=1 <<SQL
+run_pg_sql odd-platform "${AZ_PG_ADMIN_USER}" "${AZ_PG_ADMIN_PASSWORD}" "${AZ_PG_FQDN}" <<SQL
 DO \$\$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='${AZ_PG_ODD_USER}') THEN
     CREATE ROLE "${AZ_PG_ODD_USER}" WITH LOGIN PASSWORD '${AZ_PG_ODD_PASSWORD}';
@@ -78,7 +90,7 @@ GRANT ALL PRIVILEGES ON DATABASE "odd-platform" TO "${AZ_PG_ODD_USER}";
 GRANT ALL ON SCHEMA public TO "${AZ_PG_ODD_USER}";
 SQL
 
-PGPASSWORD="${AZ_PG_ADMIN_PASSWORD}" psql "${PG_CONN} dbname=source" -v ON_ERROR_STOP=1 <<SQL
+run_pg_sql source "${AZ_PG_ADMIN_USER}" "${AZ_PG_ADMIN_PASSWORD}" "${AZ_PG_FQDN}" <<SQL
 DO \$\$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='${AZ_PG_SOURCE_USER}') THEN
     CREATE ROLE "${AZ_PG_SOURCE_USER}" WITH LOGIN REPLICATION PASSWORD '${AZ_PG_SOURCE_PASSWORD}';

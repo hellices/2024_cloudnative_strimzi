@@ -1,4 +1,6 @@
-# PowerShell mirror of postprovision.sh.  Requires az, kubectl, psql on PATH.
+﻿# PowerShell mirror of postprovision.sh. Requires az, kubectl on PATH.
+# psql is NOT required: SQL is executed via an ephemeral in-cluster
+# postgres:16 pod (`kubectl run --rm -i`) that connects to Azure PG.
 $ErrorActionPreference = 'Stop'
 
 function Require-Var($name) {
@@ -20,13 +22,39 @@ foreach ($v in @(
 $AZ_PG_ODD_USER    = if ($env:AZ_PG_ODD_USER)    { $env:AZ_PG_ODD_USER }    else { 'oddadmin' }
 $AZ_PG_SOURCE_USER = if ($env:AZ_PG_SOURCE_USER) { $env:AZ_PG_SOURCE_USER } else { 'sourceadmin' }
 
-foreach ($cli in @('az','kubectl','psql')) {
+foreach ($cli in @('az','kubectl')) {
   if (-not (Get-Command $cli -ErrorAction SilentlyContinue)) {
     throw "Missing CLI: $cli"
   }
 }
 
 function Log($msg) { Write-Host "`n>> $msg" -ForegroundColor Cyan }
+
+# Pipe SQL into an ephemeral postgres:16 pod so we don't need psql locally.
+# Uses [Console]::OutputEncoding=UTF8 so Korean strings reach psql intact.
+function Invoke-PgSql {
+  param(
+    [Parameter(Mandatory)] [string] $Sql,
+    [Parameter(Mandatory)] [string] $Database,
+    [Parameter(Mandatory)] [string] $User,
+    [Parameter(Mandatory)] [string] $Password,
+    [Parameter(Mandatory)] [string] $PgHost
+  )
+  $podName = "pg-bootstrap-$(Get-Random -Maximum 999999)"
+  $conn = "host=$PgHost port=5432 dbname=$Database user=$User sslmode=require"
+  $prevEnc = [Console]::OutputEncoding
+  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+  try {
+    $Sql | kubectl run $podName `
+      --rm -i --restart=Never --image=postgres:16 `
+      --env="PGPASSWORD=$Password" `
+      --command -- `
+      psql $conn -v ON_ERROR_STOP=1
+    if ($LASTEXITCODE -ne 0) { throw "psql ($Database) failed (exit $LASTEXITCODE)" }
+  } finally {
+    [Console]::OutputEncoding = $prevEnc
+  }
+}
 
 # --------------------------------------------------------------------------
 Log "Fetching kubeconfig for $env:AZ_AKS_NAME"
@@ -59,10 +87,10 @@ if (-not (",$pgExt," -match '(?i),INTARRAY,')) {
 }
 
 # --------------------------------------------------------------------------
-Log "Creating PG roles + sample products table"
+Log "Creating PG roles + sample products table (via in-cluster postgres:16 pod)"
 $pgHost = $env:AZ_PG_FQDN
 $pgUser = $env:AZ_PG_ADMIN_USER
-$env:PGPASSWORD = $env:AZ_PG_ADMIN_PASSWORD
+$pgPw   = $env:AZ_PG_ADMIN_PASSWORD
 
 $oddSql = @"
 DO `$`$ BEGIN
@@ -73,8 +101,7 @@ END `$`$;
 GRANT ALL PRIVILEGES ON DATABASE "odd-platform" TO "$AZ_PG_ODD_USER";
 GRANT ALL ON SCHEMA public TO "$AZ_PG_ODD_USER";
 "@
-$oddSql | psql "host=$pgHost port=5432 dbname=odd-platform user=$pgUser sslmode=require" -v ON_ERROR_STOP=1
-if ($LASTEXITCODE -ne 0) { throw "psql odd-platform failed" }
+Invoke-PgSql -Sql $oddSql -Database 'odd-platform' -User $pgUser -Password $pgPw -PgHost $pgHost
 
 $srcSql = @"
 DO `$`$ BEGIN
@@ -99,9 +126,7 @@ SELECT gs, '테스트 제품 ' || gs, md5(random()::text)
 FROM generate_series(1, 1000) gs
 ON CONFLICT (id) DO NOTHING;
 "@
-$srcSql | psql "host=$pgHost port=5432 dbname=source user=$pgUser sslmode=require" -v ON_ERROR_STOP=1
-if ($LASTEXITCODE -ne 0) { throw "psql source failed" }
-Remove-Item Env:\PGPASSWORD
+Invoke-PgSql -Sql $srcSql -Database 'source' -User $pgUser -Password $pgPw -PgHost $pgHost
 
 # --------------------------------------------------------------------------
 Log "Creating Kubernetes namespaces (kafka, kafka-manager)"

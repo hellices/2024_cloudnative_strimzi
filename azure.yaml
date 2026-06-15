@@ -16,17 +16,17 @@ hooks:
     posix:
       shell: sh
       run: ./scripts/preprovision.sh
-      interactive: true
+      interactive: false
     windows:
       shell: pwsh
       run: ./scripts/preprovision.ps1
-      interactive: true
+      interactive: false
   postprovision:
     posix:
       shell: sh
       run: ./scripts/postprovision.sh
-      interactive: true
+      interactive: false
     windows:
       shell: pwsh
       run: ./scripts/postprovision.ps1
-      interactive: true
+      interactive: false

@@ -96,7 +96,8 @@
 - [`az`](https://learn.microsoft.com/cli/azure/install-azure-cli) (2.60+)
 - [`azd`](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) (1.10+)
 - [`kubectl`](https://kubernetes.io/docs/tasks/tools/), [`helm`](https://helm.sh/docs/intro/install/) v3+
-- [`psql`](https://www.postgresql.org/download/) (초기 롤/샘플 테이블 생성용)
+
+> `psql` 은 로컬에 설치할 필요 없습니다 — postprovision hook 이 AKS 안에서 `kubectl run --rm -i --image=postgres:16` 으로 일회용 파드를 띄워 PG 롤/샘플 테이블을 생성합니다.
 
 Azure CLI 로그인:
 
